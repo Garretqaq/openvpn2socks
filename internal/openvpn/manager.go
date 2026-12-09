@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -207,6 +208,9 @@ func (m *Manager) runOnce(ctx context.Context, mgmtPort int, authPath string) er
 	}
 
 	cmd := exec.Command(m.opts.Binary, args...)
+	// Run openvpn from the config directory so relative paths inside the
+	// .ovpn file (ca/cert/key/tls-auth) resolve correctly.
+	cmd.Dir = filepath.Dir(m.opts.ConfigPath)
 	cmd.Stdout = pw
 	cmd.Stderr = pw
 
@@ -270,11 +274,36 @@ func (m *Manager) scanLogs(r *os.File) {
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := scanner.Text()
-		m.opts.Logger.Debug("openvpn output", "line", line)
+		// Surface openvpn errors at WARN so they are visible at the default
+		// log level; everything else stays at DEBUG.
+		if isOpenVPNError(line) {
+			m.opts.Logger.Warn("openvpn", "line", line)
+		} else {
+			m.opts.Logger.Debug("openvpn output", "line", line)
+		}
 		if dns := ParsePushedDNS(line); len(dns) > 0 {
 			m.addPushedDNS(dns)
 		}
 	}
+}
+
+var openVPNErrorPatterns = []string{
+	"Options error",
+	"ERROR:",
+	"AUTH_FAILED",
+	"TLS Error",
+	"Cannot load",
+	"cannot stat file",
+	"FATAL",
+}
+
+func isOpenVPNError(line string) bool {
+	for _, p := range openVPNErrorPatterns {
+		if strings.Contains(line, p) {
+			return true
+		}
+	}
+	return false
 }
 
 func (m *Manager) acceptLoop(ctx context.Context, ln net.Listener) {
