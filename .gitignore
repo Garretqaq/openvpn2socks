@@ -5,7 +5,7 @@ dist/
 
 # Sensitive VPN configs & credentials
 *.ovpn
-config/
+/config/
 auth.txt
 *.key
 *.pem
