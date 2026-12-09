@@ -1,6 +1,6 @@
 # Binaries & build output
-ovpn-socks5
-*.exe
+/ovpn-socks5
+/ovpn-socks5.exe
 dist/
 
 # Sensitive VPN configs & credentials
