@@ -1,0 +1,14 @@
+# Binaries & build output
+ovpn-socks5
+*.exe
+dist/
+
+# Sensitive VPN configs & credentials
+*.ovpn
+config/
+auth.txt
+*.key
+*.pem
+
+# OS / Editor
+.DS_Store
