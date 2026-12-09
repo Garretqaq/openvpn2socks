@@ -30,27 +30,133 @@ ovpn-socks5 (SOCKS5 / HTTP Proxy + Kill Switch + Tunnel DNS)
 
 ---
 
-## 快速开始（推荐：Docker Compose）
+## Docker 部署（推荐）
 
 在 Docker 容器独立的网络命名空间内运行 OpenVPN，**不会修改宿主机路由表，也不会污染宿主机 DNS**，适合 macOS / Linux / Windows。
 
-1. 准备配置文件：
-   ```sh
-   mkdir -p config
-   cp /path/to/your/client.ovpn config/client.ovpn
-   ```
-   若服务端需要账号密码且未写死在 `.ovpn` 中，取消 [docker-compose.yml](docker-compose.yml) 中 `OVPN_USER` / `OVPN_PASS` 或 `OVPN_AUTH_FILE` 的注释。
+### 方式一：使用预构建镜像（推荐）
 
-2. 构建并启动：
-   ```sh
-   docker compose up -d --build
-   ```
+镜像由 GitHub Actions 自动构建并发布到 GHCR，支持 `linux/amd64` 与 `linux/arm64`。
 
-3. 查看运行状态与健康检查：
-   ```sh
-   docker compose logs -f
-   curl -s http://127.0.0.1:8081/healthz
-   ```
+```sh
+mkdir -p openvpn2socks && cd openvpn2socks
+mkdir config
+# 把 VPN 配置文件放到 config/ 目录（见下文「VPN 配置文件准备」）
+
+docker run -d \
+  --name ovpn-socks5 \
+  --restart unless-stopped \
+  --cap-add NET_ADMIN \
+  --device /dev/net/tun \
+  -v $(pwd)/config:/vpn:ro \
+  -p 127.0.0.1:1080:1080 \
+  -p 127.0.0.1:8080:8080 \
+  -p 127.0.0.1:8081:8081 \
+  -e OVPN_CONFIG=/vpn/client.ovpn \
+  -e SOCKS5_ADDR=:1080 \
+  -e HTTP_ADDR=:8080 \
+  -e HEALTH_ADDR=:8081 \
+  ghcr.io/garretqaq/openvpn2socks:latest
+```
+
+### 方式二：Docker Compose（本地构建）
+
+仓库自带 [docker-compose.yml](docker-compose.yml)，克隆后把配置文件放进 `config/` 即可：
+
+```sh
+git clone https://github.com/Garretqaq/openvpn2socks.git
+cd openvpn2socks
+mkdir -p config
+# 把 VPN 配置文件放到 config/ 目录（见下文「VPN 配置文件准备」）
+
+docker compose up -d --build
+```
+
+> 想直接用预构建镜像而不本地构建，把 docker-compose.yml 里的 `build: .` 替换为 `image: ghcr.io/garretqaq/openvpn2socks:latest` 即可。
+
+### 启动后验证
+
+```sh
+# 查看日志，出现 Initialization Sequence Completed 即 VPN 连接成功
+docker compose logs -f          # Compose 方式
+docker logs -f ovpn-socks5      # docker run 方式
+
+# 健康检查（返回隧道状态 JSON）
+curl -s http://127.0.0.1:8081/healthz
+
+# 通过代理访问外网，返回的 IP 应为 VPN 出口 IP
+curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me
+```
+
+---
+
+## VPN 配置文件准备
+
+### 1. 准备 `.ovpn` 文件及配套证书
+
+向 VPN 服务提供方获取客户端配置（通常是一个 `.ovpn` 文件，可能附带 `ca.crt`、客户端证书 `.crt` / `.key` 等文件）。**所有文件必须放在同一目录**（因为 `.ovpn` 内部用相对路径引用证书）。
+
+```sh
+mkdir -p config
+cp /path/to/your/client.ovpn config/client.ovpn   # 必须命名为 client.ovpn
+cp /path/to/your/ca.crt /path/to/your/client*.crt /path/to/your/client*.key config/
+```
+
+### 2. 配置文件命名要求
+
+| 文件 | 要求 | 说明 |
+| --- | --- | --- |
+| `client.ovpn` | **必须**（固定文件名） | OpenVPN 客户端配置，docker-compose.yml 中 `OVPN_CONFIG` 默认指向 `/vpn/client.ovpn` |
+| `ca.crt` | 视 `.ovpn` 而定 | 配置里有 `ca ca.crt` 时需要，文件名需与配置内引用一致 |
+| `*.crt` / `*.key` | 视 `.ovpn` 而定 | 配置里有 `cert` / `key` 指令时需要，文件名需与配置内引用一致 |
+
+目录结构示例：
+
+```text
+openvpn2socks/
+├── docker-compose.yml
+└── config/               # 挂载到容器内 /vpn（只读）
+    ├── client.ovpn
+    ├── ca.crt
+    ├── client.crt
+    └── client.key
+```
+
+### 3. 账号密码认证（可选）
+
+如果 `.ovpn` 中包含 `auth-user-pass` 指令，说明服务端需要账号密码，二选一配置：
+
+**方式 A：环境变量**（推荐，修改 docker-compose.yml 或 docker run 命令）
+
+```yaml
+environment:
+  OVPN_USER: your_vpn_username
+  OVPN_PASS: your_vpn_password
+```
+
+**方式 B：凭据文件**
+
+```sh
+printf 'your_vpn_username\nyour_vpn_password\n' > config/auth.txt
+chmod 600 config/auth.txt
+```
+
+```yaml
+environment:
+  OVPN_AUTH_FILE: /vpn/auth.txt
+```
+
+> 若 `.ovpn` 中没有 `auth-user-pass`（纯证书认证），则无需任何额外配置，直接启动即可。
+
+### 4. 代理访问认证（可选）
+
+为避免代理被他人滥用，建议开启代理认证：
+
+```yaml
+environment:
+  PROXY_USER: proxyuser
+  PROXY_PASS: proxypass
+```
 
 ---
 
@@ -116,4 +222,25 @@ curl -x http://127.0.0.1:8080 https://ifconfig.me
 
 # 查看健康状态
 curl -i http://127.0.0.1:8081/healthz
+```
+
+---
+
+## 常见问题
+
+**Q：日志报 `Cannot open file ... ca.crt` / `key` 找不到？**
+`.ovpn` 中引用的证书是相对路径，请确认 `ca.crt`、`.crt`、`.key` 等文件与 `client.ovpn` 放在同一个 `config/` 目录，且文件名与配置内 `ca` / `cert` / `key` 指令完全一致。
+
+**Q：`curl ifconfig.me` 返回的还是本机 IP？**
+说明 VPN 未连接成功或流量未经代理。先 `docker logs` 确认出现 `Initialization Sequence Completed`，并确认使用的是 `--socks5-hostname` 而不是 `--socks5`（后者在本地解析域名）。
+
+**Q：健康检查一直报未连接？**
+检查服务端地址、端口是否可达，证书是否过期，以及 `.ovpn` 中是否有 `auth-user-pass` 但未配置 `OVPN_USER` / `OVPN_PASS`。
+
+**Q：如何更新镜像？**
+```sh
+docker pull ghcr.io/garretqaq/openvpn2socks:latest
+docker rm -f ovpn-socks5 && <重新执行 docker run 命令>
+# 或 Compose 方式
+docker compose pull && docker compose up -d
 ```
