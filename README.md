@@ -74,6 +74,74 @@ docker compose up -d --build
 
 > 想直接用预构建镜像而不本地构建，把 docker-compose.yml 里的 `build: .` 替换为 `image: ghcr.io/garretqaq/openvpn2socks:latest` 即可。
 
+### 方式三：Docker Compose（预构建镜像，供其他机器访问）
+
+方式一 / 方式二默认只监听 `127.0.0.1`，仅本机可用。如果要让**局域网 / 公网上的其他机器**也使用这个代理，需要两处改动：
+
+1. 端口映射去掉 `127.0.0.1:` 前缀，让代理监听所有网卡；
+2. **必须**配置 `PROXY_USER` / `PROXY_PASS` 代理认证，否则就是一个公开代理，会很快被扫描滥用。
+
+完整的 `docker-compose.yml`：
+
+```yaml
+services:
+  ovpn-socks5:
+    image: ghcr.io/garretqaq/openvpn2socks:latest
+    container_name: ovpn-socks5
+    restart: unless-stopped
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    ports:
+      - "1080:1080"    # 去掉 127.0.0.1: 前缀，监听所有网卡，其他机器可访问
+      - "8080:8080"
+      # - "8081:8081"  # 健康检查端口建议只留给本机，不对外开放
+    volumes:
+      - ./config:/vpn:ro
+    environment:
+      OVPN_CONFIG: /vpn/client.ovpn
+      SOCKS5_ADDR: ":1080"
+      HTTP_ADDR: ":8080"
+      HEALTH_ADDR: ":8081"
+      KILL_SWITCH: "true"
+      AUTO_DNS: "true"
+      LOG_LEVEL: info
+      # 代理账号密码（SOCKS5 和 HTTP 代理共用）
+      PROXY_USER: "myuser"
+      PROXY_PASS: "your_proxy_password"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8081/healthz >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+```
+
+修改环境变量后需要重建容器（`docker compose restart` 不会重新读取 environment）：
+
+```sh
+docker compose up -d
+```
+
+其他机器上使用（把 `SERVER_IP` 换成运行代理的服务器 IP）：
+
+```sh
+# SOCKS5（--socks5-hostname 让域名在代理端解析）
+curl --socks5-hostname SERVER_IP:1080 -U myuser:your_proxy_password http://10.19.x.x/
+
+# HTTP 代理
+curl -x http://myuser:your_proxy_password@SERVER_IP:8080 http://10.19.x.x/
+```
+
+浏览器 / 系统代理设置：类型选 SOCKS5，服务器 `SERVER_IP`，端口 `1080`，填入上面的用户名和密码。
+
+**注意事项：**
+
+- 服务器防火墙 / 云安全组需要放行 TCP `1080`、`8080`（腾讯云等需在控制台安全组添加规则，仅改 compose 不够）。
+- 密码建议只用字母和数字，避免 `$`、`#`、`!`、空格等字符，否则 compose 解析或客户端 URL 中需要额外转义。
+- 如果只给同一内网的几台机器使用，更安全的做法是把端口绑定到内网网卡 IP，例如 `"10.0.12.15:1080:1080"`，这样公网完全不可达。
+
 ### 启动后验证
 
 ```sh
@@ -150,13 +218,15 @@ environment:
 
 ### 4. 代理访问认证（可选）
 
-为避免代理被他人滥用，建议开启代理认证：
+为避免代理被他人滥用，建议开启代理认证。`PROXY_USER` 与 `PROXY_PASS` 同时作用于 SOCKS5 和 HTTP 代理：
 
 ```yaml
 environment:
   PROXY_USER: proxyuser
   PROXY_PASS: proxypass
 ```
+
+如果要把代理开放给其他机器使用，请参考上文「方式三：Docker Compose（预构建镜像，供其他机器访问）」的完整配置。
 
 ---
 
